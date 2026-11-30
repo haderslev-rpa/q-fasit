@@ -13,14 +13,14 @@ from q_fasit.functionality.launch import launch_fasit
 from q_haderslev_vbo.playwright.browser_session import BrowserSession
 
 
-CITIZEN_ID = "14179f7c-4997-42a1-9a78-86b7d48953de"
+CITIZEN_ID = "1f142495-3662-4202-ad02-575f4ef45b3f"
 CREDENTIAL_NAME = "DIRXOPS"
 
-TITEL = "Test af nyt journalnotat"
-SAG = "Dagpenge - 02-07-2026"
+TITEL = "Underskrevet aktindsigt"
+SAG = "Kontanthjælp (uddannelsespålæg) - 06-11-2026"
 NOTATTYPE = "Dokument"
 KILDE = "Ikke angivet"
-NOTAT = "Dette er et testnotat oprettet via Playwright-testen."
+NOTAT = "Se vedhæftede PDF for detaljer."
 OPRET_ADVIS = False
 
 # True:
@@ -30,8 +30,11 @@ OPRET_ADVIS = False
 # Browseren lukkes straks ved fejl.
 BEHOLD_BROWSER_VED_FEJL = True
 
-# Testfilen ligger i samme mappe som denne Python-test.
-PDF_PATH = Path(__file__).resolve().parent / "Robot test.pdf"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+PDF_PATH = PROJECT_ROOT / "tests_local" / "SKM_C55826110514530.pdf"
+
+if not PDF_PATH.is_file():
+    raise FileNotFoundError(f"PDF-filen blev ikke fundet: {PDF_PATH}")
 
 
 async def vent_paa_enter_foer_browser_lukkes() -> None:
