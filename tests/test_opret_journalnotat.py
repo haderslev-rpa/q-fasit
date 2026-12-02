@@ -117,6 +117,8 @@ async def main() -> None:
             citizen_id=CITIZEN_ID,
             brevets_datering=None,
             opret_advis=OPRET_ADVIS,
+            bekraeft_foer_oprettelse=True,
+            
         )
 
         if result.get("ready_to_create") is not True:

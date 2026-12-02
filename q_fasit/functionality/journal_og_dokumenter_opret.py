@@ -1328,6 +1328,7 @@ async def nyt_journalnotat(
     brevets_datering: str | None = None,
     opret_advis: bool = False,
     timeout: int = 20_000,
+    bekraeft_foer_oprettelse: bool = False,
 ) -> dict[str, Any]:
     """Opretter et nyt journalnotat og vedhæfter alle angivne dokumenter."""
     titel = _required_text(titel, "titel")
@@ -1397,11 +1398,21 @@ async def nyt_journalnotat(
         attachments.append(await _attach_document(page, document, timeout))
 
     await session.screenshot(page, "journalnotat_klar_til_oprettelse", always=True)
-    # Funktionen stopper før den endelige Opret-notat-knap, fordi brugerens beskrevne
-    # flow slutter efter bilagsvalideringen. Tilføj først klik, når knapteksten er
-    # verificeret i det konkrete FASIT-miljø.
+
+    # Knapnavnet "Opret" skal verificeres i det konkrete FASIT-miljoe.
+    opret_knap = page.get_by_role("button", name="Opret", exact=True)
+    await expect(opret_knap).to_be_visible(timeout=timeout)
+    await expect(opret_knap).to_be_enabled(timeout=timeout)
+
+    if bekraeft_foer_oprettelse:
+        breakpoint()
+
+    await opret_knap.click()
+    await expect(opret_knap).to_be_hidden(timeout=timeout)
+    await session.screenshot(page, "journalnotat_oprettet", always=True)
     return {
-        "status": "ready_to_create",
-        "journal_created": False,
+        "status": "created",
+        "journal_created": True,
         "attachment_count": len(attachments),
     }
+

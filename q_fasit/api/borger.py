@@ -1607,6 +1607,7 @@ async def opret_borgeropgave(
     beskrivelse: str = "",
     task_status: str = "Planlagt",
     ventetid_sekunder: float = 1.0,
+    bekraeft_foer_oprettelse: bool = False,
 ) -> dict[str, Any]:
     """Opretter og efterkontrollerer en borgeropgave i FASIT.
 
@@ -1728,6 +1729,10 @@ async def opret_borgeropgave(
         "responsibleTeamId": validated_team_id,
     }
 
+    # Stop lige foer API-kaldet, der opretter opgaven.
+    if bekraeft_foer_oprettelse:
+        breakpoint()
+
     creation_result = await api_client.post(
         endpoint=OPRET_BORGEROPGAVE_ENDPOINT,
         json_body=payload,
@@ -1773,6 +1778,7 @@ async def opret_borgeropgave(
         )
 
     return matching_task
+
 
 
 async def JOURNAL_OG_DOKUMENTER(
