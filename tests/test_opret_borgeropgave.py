@@ -5,9 +5,10 @@ Testen:
 1. Indlæser testdata fra .env.
 2. Finder borgerens citizenId via CPR.
 3. Opretter en reel opgave på borgeren.
-4. Lader opret_borgeropgave vente og kontrollere opgaven.
-5. Modtager den bekræftede opgave fra funktionen.
-6. Udskriver testresultatet.
+4. Stopper ved breakpoint før oprettelsen, når debuggeren er aktiv.
+5. Lader opret_borgeropgave vente og kontrollere opgaven.
+6. Modtager den bekræftede opgave fra funktionen.
+7. Udskriver testresultatet.
 
 Vigtigt:
 Testen udfører en reel skrivehandling i FASIT.
@@ -344,6 +345,7 @@ async def main() -> None:
             ventetid_sekunder=(
                 verification_delay_seconds
             ),
+            bekraeft_foer_oprettelse=True,
         )
 
         validated_task = _validate_verified_task(
