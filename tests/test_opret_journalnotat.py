@@ -31,7 +31,7 @@ OPRET_ADVIS = False
 BEHOLD_BROWSER_VED_FEJL = True
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PDF_PATH = PROJECT_ROOT / "tests_local" / "SKM_C55826110514530.pdf"
+PDF_PATH = PROJECT_ROOT / "tests" / "Robot test.pdf"
 
 if not PDF_PATH.is_file():
     raise FileNotFoundError(f"PDF-filen blev ikke fundet: {PDF_PATH}")

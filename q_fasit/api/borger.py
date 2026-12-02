@@ -1875,28 +1875,47 @@ async def SAGER(
     citizen_id: str,
 ) -> dict[str, Any]:
     """
-    Henter borgerens sager.
+    Henter en borgers sager i FASIT.
 
     Parametre:
-    - api_client: Den fælles FasitApiClient for processen.
-    - citizen_id: Borgerens FASIT-id fra hent_borger_id().
+        api_client: Den fælles FasitApiClient for processen.
+        citizen_id: Borgerens FASIT-id fra hent_borger_id().
 
     Output:
-    Hele FASITs response som en dictionary.
-    """
-    validated_citizen_id = _validate_citizen_id(
-        citizen_id
-    )
+        Hele FASIT-svaret som en dictionary. Sagerne ligger i
+        result["cases"], som er en liste af dictionaries.
 
+    Eksempel på svar (navn og id'er er erstattet af pladsholdere):
+        {
+            "cases": [
+                {
+                    "caseId": "<sagens UUID>",
+                    "caseTypeName": "Sygedagpenge",
+                    "caseTypeId": "<sagstypens UUID>",
+                    "targetGroupName": "Sygedagpengemodtagere",
+                    "targetGroupId": "<målgruppens UUID>",
+                    "startDate": "2024-05-22T12:00:00+02:00",
+                    "citizenId": "<borgerens UUID>",
+                    "caseStatus": "active",
+                    "responsibleCaseworkerName": "<sagsbehandlerens navn>",
+                    "responsibleCaseworkerId": "<sagsbehandlerens UUID>",
+                    "personCategoryName": "Visitationskategori 2",
+                    "personCategoryId": "<personkategoriens UUID>"
+                }
+            ]
+        }
+
+    caseId er sagens tekniske id. Det viste svar indeholder ikke
+    et separat sagsnummer. Den kaldende proces vælger selv sagen.
+    """
+    validated_citizen_id = _validate_citizen_id(citizen_id)
     payload = {
         "citizenId": validated_citizen_id,
     }
-
     result = await api_client.post(
         endpoint=SAGER_ENDPOINT,
         json_body=payload,
     )
-
     return _validate_response(
         result=result,
         response_name="SAGER",
