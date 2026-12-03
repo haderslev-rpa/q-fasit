@@ -1730,8 +1730,17 @@ async def opret_borgeropgave(
     }
 
     # Stop lige foer API-kaldet, der opretter opgaven.
+
     if bekraeft_foer_oprettelse:
         breakpoint()
+        try:
+            svar = await asyncio.to_thread(
+                input, "Skriv OPRET for at oprette opgaven i FASIT: "
+            )
+        except EOFError as error:
+            raise RuntimeError("Ingen godkendelse. Opgaven blev ikke sendt.") from error
+        if svar.strip() != "OPRET":
+            raise RuntimeError("Oprettelsen blev afbrudt. Opgaven blev ikke sendt.")
 
     creation_result = await api_client.post(
         endpoint=OPRET_BORGEROPGAVE_ENDPOINT,

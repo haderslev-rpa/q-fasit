@@ -20,7 +20,7 @@ KUN_OPSLAG = False
 CITIZEN_ID = "1f142495-3662-4202-ad02-575f4ef45b3f"  # Borgerens FASIT-UUID, ikke CPR.
 EKSISTERENDE_TITEL = "TEST "
 EKSISTERENDE_FORFALDSDATO = date(2026, 12, 2)
-FORVENTET_STATUS = "Planlagt"
+FORVENTET_STATUS = "Planlagt" #Hedder plannet ved API kaldet, men Planlagt ved GET api kaldet, derfor skal der stå Planlagt
 FORVENTET_SAGSTYPE = "Kontanthjælp (uddannelsespålæg)"
 
 # Bruges kun hvis KUN_OPSLAG = False.
