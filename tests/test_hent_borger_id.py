@@ -1,30 +1,47 @@
+import argparse
 import asyncio
+import logging
 import os
+
+from uuid import UUID
 
 from dotenv import load_dotenv
 
 from q_fasit.api.borger import hent_borger_id
 from q_fasit.api.client import FasitApiClient
-from q_fasit.api.token_manager import FasitTokenManager
+from q_fasit.api.session_manager import FasitSessionManager
 
 
-async def main() -> None:
-    """
-    Tester hent_borger_id med ét borgersøgningskald.
+# ---------------------------------------------------------------------------
+# KONFIGURATION
+# ---------------------------------------------------------------------------
 
-    Testens flow:
+CREDENTIAL_NAME = "DIRXOPS"
+DEBUG = True
 
-    1. FASIT launches.
-    2. Tokenet opsnappes passivt fra FASITs egne requests.
-    3. Tokenet gemmes i hukommelsen.
-    4. Der udføres ét API-kald for at hente borgerens id.
 
-    Output:
-    Testen udskriver, om borger-id'et blev fundet.
+# ---------------------------------------------------------------------------
+# LOGGING
+# ---------------------------------------------------------------------------
 
-    CPR-nummer, token og borger-id bliver ikke udskrevet.
-    """
-    load_dotenv()
+load_dotenv()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format=(
+        "%(asctime)s [%(levelname)s] "
+        "%(name)s: %(message)s"
+    ),
+)
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# MAIN
+# ---------------------------------------------------------------------------
+
+async def main(headless: bool = False) -> None:
 
     test_cpr = os.getenv(
         "test_cpr",
@@ -32,68 +49,175 @@ async def main() -> None:
     ).strip()
 
     if not test_cpr:
+
         raise RuntimeError(
             "Variablen test_cpr mangler i .env-filen."
         )
 
-    headless = os.getenv(
-        "FASIT_HEADLESS",
-        "false",
-    ).strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "ja",
-    }
-
-    token_manager = FasitTokenManager(
-        credential_name="DIRXOPS",
+    session_manager = FasitSessionManager(
+        credential_name=CREDENTIAL_NAME,
         headless=headless,
+        debug=DEBUG,
         fallback_lifetime_seconds=15 * 60,
         expiry_margin_seconds=60,
+        capture_timeout_seconds=30,
     )
 
     api_client = FasitApiClient(
-        token_manager=token_manager,
+        session_manager=session_manager,
     )
 
     try:
-        print("🔎 Søger efter borger via FASIT API...")
 
-        borger_id = await hent_borger_id(
+        print()
+        print("=" * 65)
+        print("TEST AF HENT_BORGER_ID")
+        print("=" * 65)
+
+        print(f"Headless: {headless}")
+
+        # --------------------------------------------------------------
+        # TEST 1: FREMSØG BORGER
+        # --------------------------------------------------------------
+
+        print()
+        print("TEST 1: Fremsøger eksisterende borger...")
+
+        citizen_id = await hent_borger_id(
             api_client=api_client,
             cpr=test_cpr,
+            opret_borger_hvis_ikke_findes=False,
         )
 
-        if not borger_id:
+        if not citizen_id:
+
             raise RuntimeError(
-                "Borgersøgningen returnerede ikke et borger-id."
+                "Der blev ikke returneret et citizenId."
             )
 
-        print("✅ Borger-id blev fundet.")
-        print("✅ Testen gennemførte ét borgersøgningskald.")
+        # Kontroller at citizenId er et gyldigt UUID.
+        UUID(citizen_id)
 
-    except Exception as error:
+        print("Borger fundet: True")
+        print("Gyldigt citizenId: True")
+
+        print(
+            "Session gyldig:",
+            session_manager.has_valid_session(),
+        )
+
+        first_context, _ = (
+            await session_manager.get_session()
+        )
+
+        # --------------------------------------------------------------
+        # TEST 2: GENBRUG AF SESSION
+        # --------------------------------------------------------------
+
         print()
-        print("❌ Testen stoppede med en fejl.")
-        print(f"Fejltype: {type(error).__name__}")
-        print(f"Fejltekst: {error}")
+        print("TEST 2: Gentager læsende borgeropslag...")
+
+        second_citizen_id = await hent_borger_id(
+            api_client=api_client,
+            cpr=test_cpr,
+            opret_borger_hvis_ikke_findes=False,
+        )
+
+        second_context, _ = (
+            await session_manager.get_session()
+        )
+
+        same_citizen = (
+            citizen_id == second_citizen_id
+        )
+
+        same_context = (
+            first_context is second_context
+        )
+
+        print(
+            "Samme citizenId:",
+            same_citizen,
+        )
+
+        print(
+            "Samme API-kontekst:",
+            same_context,
+        )
+
+        if not same_citizen:
+
+            raise RuntimeError(
+                "Borgeropslagene returnerede forskellige id'er."
+            )
+
+        if not same_context:
+
+            raise RuntimeError(
+                "Den eksisterende session blev ikke genbrugt."
+            )
+
+        # --------------------------------------------------------------
+        # SAMLET RESULTAT
+        # --------------------------------------------------------------
+
+        print()
+        print("=" * 65)
+        print("ALLE BORGEROPSLAGS-TESTS GENNEMFØRT")
+        print("=" * 65)
+
+        print("Automatisk FASIT-login: OK")
+        print("Sessionsbaseret autentificering: OK")
+        print("hent_borger_id(): OK")
+        print("Validering af citizenId: OK")
+        print("Genbrug af session: OK")
+        print("Oprettelse af borger: DEAKTIVERET")
+
+        print("=" * 65)
 
         if not headless:
-            print()
-            print(
-                "Browseren holdes åben. Tryk Enter i terminalen, "
-                "når browseren må lukkes."
+
+            await asyncio.to_thread(
+                input,
+                "Tryk Enter for at afslutte...",
             )
 
-            await asyncio.to_thread(input)
+    except Exception as error:
+
+        logger.error(
+            "Borgeropslag fejlede. Fejltype: %s",
+            type(error).__name__,
+        )
 
         raise
 
     finally:
-        await api_client.close()
-        await token_manager.close()
+
+        try:
+
+            await api_client.close()
+
+        finally:
+
+            await session_manager.close()
+
+        print(
+            "Session gyldig efter lukning:",
+            session_manager.has_valid_session(),
+        )
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+    )
+
+    args = parser.parse_args()
+
+    asyncio.run(
+        main(headless=args.headless)
+    )

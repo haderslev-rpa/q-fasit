@@ -1,9 +1,14 @@
 import asyncio
+import logging
+
 from typing import Any
 
-import requests
+from q_fasit.api.session_manager import (
+    FasitSessionManager,
+)
 
-from q_fasit.api.token_manager import FasitTokenManager
+
+logger = logging.getLogger(__name__)
 
 
 class FasitApiClient:
@@ -12,203 +17,224 @@ class FasitApiClient:
 
     Klassen håndterer:
 
-    - Bearer-token
-    - fælles HTTP-headers
+    - Sessionsbaseret autentificering
+    - Cookies via Playwright
+    - CSRF- og tenant-headers
     - GET-requests
     - POST-requests
-    - automatisk fornyelse af token ved HTTP 401
+    - Invalidering ved HTTP 401
+    - Automatisk genforsøg af GET ved HTTP 401
 
-    Klienten indeholder ikke borgerspecifik eller sagspecifik logik.
+    Klienten indeholder ikke borgerspecifik
+    eller sagspecifik logik.
     """
 
     BASE_URL = "https://jobcenter-bff.schultzfasit.dk"
 
+    TIMEOUT_MS = 30_000
+
     def __init__(
         self,
-        token_manager: FasitTokenManager,
+        session_manager: FasitSessionManager,
     ) -> None:
         """
         Opretter en generel FASIT API-klient.
-
-        Parametre:
-        - token_manager: Processens fælles token-manager.
-
-        Output:
-        Et FasitApiClient-objekt, som kan bruges af eksempelvis
-        funktionerne i borger.py.
         """
-        self._token_manager = token_manager
-        self._session = requests.Session()
 
-    def _create_headers(
-        self,
-        token: str,
-    ) -> dict[str, str]:
-        """
-        Opretter de fælles headers til FASIT.
+        self._session_manager = session_manager
+        self._closed = False
+        self._request_lock = asyncio.Lock()
 
-        Output:
-        En dictionary med HTTP-headers.
-        """
-        return {
-            "Accept": "application/json",
-            "Accept-Language": (
-                "da,en;q=0.9,en-GB;q=0.8,en-US;q=0.7,"
-                "af;q=0.6,da-DK;q=0.5"
-            ),
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "Origin": "https://haderslev.schultzfasit.dk",
-            "Referer": "https://haderslev.schultzfasit.dk/",
-            "X-Tenant": "haderslev",
-        }
-
-    def _create_url(
-        self,
-        endpoint: str,
-    ) -> str:
-        """
-        Samler base-URL og endpoint.
-
-        Output:
-        En fuld URL som tekst.
-
-        Eksempel:
-        endpoint "/api/search" bliver til
-        "https://jobcenter-bff.schultzfasit.dk/api/search".
-        """
-        normalized_endpoint = endpoint.strip()
-
-        if not normalized_endpoint.startswith("/"):
-            normalized_endpoint = (
-                f"/{normalized_endpoint}"
-            )
-
-        return f"{self.BASE_URL}{normalized_endpoint}"
-
-    def _send_request(
-        self,
-        method: str,
-        endpoint: str,
-        token: str,
-        json_body: dict[str, Any] | None = None,
-        params: dict[str, Any] | None = None,
-    ) -> requests.Response:
-        """
-        Sender selve HTTP-requesten synkront.
-
-        Funktionen er intern og køres via asyncio.to_thread().
-
-        Output:
-        Et requests.Response-objekt.
-        """
-        return self._session.request(
-            method=method,
-            url=self._create_url(endpoint),
-            headers=self._create_headers(token),
-            json=json_body,
-            params=params,
-            timeout=30,
-        )
+    # ------------------------------------------------------------------
+    # GENEREL HTTP-REQUEST
+    # ------------------------------------------------------------------
 
     async def _request(
         self,
         method: str,
         endpoint: str,
-        json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """
-        Udfører et generelt FASIT API-kald.
 
-        Ved HTTP 401 bliver tokenet fornyet, og requesten forsøges
-        én gang mere.
+        if not endpoint.startswith("/api/"):
+            raise ValueError(
+                "Endpoint skal starte med /api/."
+            )
 
-        Output:
-        FASITs JSON-response som en dictionary.
-        """
-        token = await self._token_manager.get_token()
+        if "\\" in endpoint or "#" in endpoint:
+            raise ValueError(
+                "Endpoint indeholder ugyldige tegn."
+            )
 
-        response = await asyncio.to_thread(
-            self._send_request,
-            method,
-            endpoint,
-            token,
-            json_body,
-            params,
+        method = method.upper()
+
+        if method not in {"GET", "POST"}:
+            raise ValueError(
+                f"HTTP-metoden {method} understøttes ikke."
+            )
+
+        url = f"{self.BASE_URL}{endpoint}"
+
+        # GET må forsøges igen ved HTTP 401.
+        # POST må ikke automatisk gentages.
+
+        max_attempts = 2 if method == "GET" else 1
+
+        async with self._request_lock:
+
+            if self._closed:
+                raise RuntimeError(
+                    "FASIT API-klienten er lukket."
+                )
+
+            for attempt in range(max_attempts):
+
+                request_context, headers = (
+                    await self._session_manager.get_session()
+                )
+
+                logger.info(
+                    "Sender FASIT API-kald: %s",
+                    method,
+                )
+
+                request_kwargs: dict[str, Any] = {
+                    "method": method,
+                    "headers": headers,
+                    "timeout": self.TIMEOUT_MS,
+                    "max_redirects": 0,
+                    "max_retries": 0,
+                }
+
+                if params is not None:
+                    request_kwargs["params"] = params
+
+                if json_body is not None:
+                    request_kwargs["data"] = json_body
+
+                response = await request_context.fetch(
+                    url,
+                    **request_kwargs,
+                )
+
+                try:
+
+                    status = response.status
+
+                    logger.info(
+                        "FASIT returnerede HTTP %s.",
+                        status,
+                    )
+
+                    # ----------------------------------------------
+                    # HTTP 401: SESSION IKKE AUTENTIFICERET
+                    # ----------------------------------------------
+
+                    if status == 401:
+
+                        self._session_manager.invalidate_session()
+
+                        if attempt + 1 < max_attempts:
+
+                            logger.warning(
+                                "FASIT-session afvist. "
+                                "Fornyer sessionen og "
+                                "gentager GET-kald."
+                            )
+
+                            continue
+
+                        raise RuntimeError(
+                            "FASIT API returnerede HTTP 401. "
+                            "Sessionen er invalideret."
+                        )
+
+                    # ----------------------------------------------
+                    # HTTP 403: ADGANG AFVIST
+                    # ----------------------------------------------
+
+                    if status == 403:
+
+                        raise RuntimeError(
+                            "FASIT API returnerede HTTP 403. "
+                            "Kontroller adgangsrettigheder, "
+                            "CSRF og tenant."
+                        )
+
+                    # ----------------------------------------------
+                    # VIDERESTILLING
+                    # ----------------------------------------------
+
+                    if 300 <= status < 400:
+
+                        self._session_manager.invalidate_session()
+
+                        raise RuntimeError(
+                            f"FASIT API returnerede HTTP {status} "
+                            "med en uventet viderestilling."
+                        )
+
+                    # ----------------------------------------------
+                    # ØVRIGE HTTP-FEJL
+                    # ----------------------------------------------
+
+                    if not response.ok:
+
+                        raise RuntimeError(
+                            "FASIT API-kald fejlede. "
+                            f"HTTP-status: {status}."
+                        )
+
+                    # ----------------------------------------------
+                    # TOMT RESPONSE
+                    # ----------------------------------------------
+
+                    if status == 204:
+
+                        return {}
+
+                    # ----------------------------------------------
+                    # JSON-RESPONSE
+                    # ----------------------------------------------
+
+                    try:
+
+                        response_body = await response.json()
+
+                    except ValueError as error:
+
+                        raise RuntimeError(
+                            "FASIT returnerede ikke "
+                            "et gyldigt JSON-response."
+                        ) from error
+
+                    if not isinstance(
+                        response_body,
+                        dict,
+                    ):
+
+                        raise RuntimeError(
+                            "FASIT returnerede et "
+                            "uventet JSON-format. "
+                            "Forventede en dictionary, "
+                            f"men modtog "
+                            f"{type(response_body).__name__}."
+                        )
+
+                    return response_body
+
+                finally:
+
+                    await response.dispose()
+
+        raise RuntimeError(
+            "FASIT API-kald kunne ikke gennemføres."
         )
 
-        if response.status_code == 401:
-            print(
-                "⚠️ FASIT-tokenet blev afvist med HTTP 401. "
-                "Henter et nyt token og prøver igen."
-            )
-
-            self._token_manager.invalidate()
-
-            token = await self._token_manager.get_token()
-
-            response = await asyncio.to_thread(
-                self._send_request,
-                method,
-                endpoint,
-                token,
-                json_body,
-                params,
-            )
-
-        try:
-            response_body = response.json()
-        except requests.exceptions.JSONDecodeError as error:
-            raise RuntimeError(
-                "FASIT returnerede et svar, som ikke var JSON. "
-                f"HTTP-status: {response.status_code}."
-            ) from error
-
-        if not isinstance(response_body, dict):
-            raise RuntimeError(
-                "FASIT returnerede JSON i et uventet format. "
-                f"HTTP-status: {response.status_code}."
-            )
-
-        if not response.ok:
-            correlation_identifier = (
-                response.headers.get(
-                    "X-CorrelationIdentifier"
-                )
-                or response.headers.get(
-                    "x-correlationidentifier"
-                )
-                or response_body.get(
-                    "correlationIdentifier"
-                )
-            )
-
-            detail = (
-                response_body.get("detail")
-                or response_body.get("title")
-                or response_body.get("messageTitle")
-            )
-
-            error_message = (
-                "FASIT API-kaldet fejlede. "
-                f"Metode: {method}. "
-                f"Endpoint: {endpoint}. "
-                f"HTTP-status: {response.status_code}."
-            )
-
-            if detail:
-                error_message += f" Fejl: {detail}."
-
-            if correlation_identifier:
-                error_message += (
-                    " Correlation identifier: "
-                    f"{correlation_identifier}."
-                )
-
-            raise RuntimeError(error_message)
-
-        return response_body
+    # ------------------------------------------------------------------
+    # GET
+    # ------------------------------------------------------------------
 
     async def get(
         self,
@@ -218,18 +244,19 @@ class FasitApiClient:
         """
         Sender en GET-request til FASIT.
 
-        Parametre:
-        - endpoint: API-stien, eksempelvis "/api/citizens/123".
-        - params: Eventuelle query-parametre.
-
         Output:
-        FASITs JSON-response som en dictionary.
+            FASITs JSON-response som dictionary.
         """
+
         return await self._request(
             method="GET",
             endpoint=endpoint,
             params=params,
         )
+
+    # ------------------------------------------------------------------
+    # POST
+    # ------------------------------------------------------------------
 
     async def post(
         self,
@@ -239,29 +266,30 @@ class FasitApiClient:
         """
         Sender en POST-request til FASIT.
 
-        Parametre:
-        - endpoint: API-stien.
-        - json_body: Requestens JSON-payload.
+        POST-kald gentages ikke automatisk.
 
         Output:
-        FASITs JSON-response som en dictionary.
+            FASITs JSON-response som dictionary.
         """
+
         return await self._request(
             method="POST",
             endpoint=endpoint,
             json_body=json_body,
         )
 
+    # ------------------------------------------------------------------
+    # CLOSE
+    # ------------------------------------------------------------------
+
     async def close(self) -> None:
         """
-        Lukker HTTP-sessionen.
+        Lukker API-klienten.
 
-        Token-manageren lukkes ikke her, fordi token-manageren kan
-        være delt med andre API-klienter eller dele af processen.
-
-        Output:
-        Funktionen returnerer ikke en værdi.
+        Session-manageren lukkes ikke her,
+        da den kan være delt med andre klienter.
         """
-        await asyncio.to_thread(
-            self._session.close
-        )
+
+        async with self._request_lock:
+
+            self._closed = True
