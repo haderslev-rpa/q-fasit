@@ -3,6 +3,7 @@ from playwright.async_api import Page
 from q_haderslev_vbo.playwright.faelles_kommunal_login_idp import (
     login_via_faelles_kommunal_idp,
 )
+
 from q_fasit.fselectors import FasitSelectors as S
 from q_fasit.utils import wait_for_page_ready
 
@@ -12,6 +13,8 @@ FASIT_URL = "https://login.fasit.dk/haderslev/kombit"
 FASIT_STARTSIDE_URL_PATTERN = (
     "**haderslev.schultzfasit.dk/**"
 )
+
+LOGIN_STATE_TIMEOUT = 60_000
 
 MESSAGE_CENTER_CLOSE_SELECTOR = (
     "button[data-vanguard='message-center-dismiss-button']"
@@ -37,17 +40,14 @@ async def _close_message_center(
     Args:
         page:
             Den aktive FASIT-side.
-
         session:
             BrowserSession, som bruges til screenshot ved fejl.
-
         timeout:
             Maksimal ventetid i millisekunder, når popupen findes.
 
     Returns:
         True:
             Meddelelsescenteret blev fundet og lukket.
-
         False:
             Meddelelsescenteret blev ikke vist.
 
@@ -68,11 +68,13 @@ async def _close_message_center(
 
     # Meddelelsescenteret bliver muligvis renderet lidt efter,
     # at resten af FASIT-siden er blevet synlig.
+
     try:
         await close_button.wait_for(
             state="visible",
             timeout=min(timeout, 5_000),
         )
+
     except Exception:
         print(
             "ℹ️ FASITs meddelelsescenter blev ikke vist."
@@ -85,12 +87,15 @@ async def _close_message_center(
     )
 
     # Kontrollér, at den fundne knap er den forventede knap.
+
     aria_label = await close_button.get_attribute(
         "aria-label"
     )
+
     title = await close_button.get_attribute(
         "title"
     )
+
     data_vanguard = await close_button.get_attribute(
         "data-vanguard"
     )
@@ -117,6 +122,7 @@ async def _close_message_center(
             await close_button.click(
                 timeout=5_000,
             )
+
         except Exception as normal_click_error:
             print(
                 "⚠️ Normalt klik på 'Luk meddelelser' "
@@ -131,20 +137,24 @@ async def _close_message_center(
 
         # MUI Drawer kan blive fjernet fra DOM'en eller blot
         # blive skjult efter sin lukkeanimation.
+
         if await drawer.count() > 0:
             try:
                 await drawer.wait_for(
                     state="hidden",
                     timeout=timeout,
                 )
+
             except Exception:
                 # Ved nogle React-renderinger bliver drawerens
                 # indhold genopbygget. Kontrollér derfor knappen
                 # direkte som ekstra validering.
+
                 await close_button.wait_for(
                     state="hidden",
                     timeout=timeout,
                 )
+
         else:
             await close_button.wait_for(
                 state="hidden",
@@ -152,6 +162,7 @@ async def _close_message_center(
             )
 
         # Ekstra kontrol efter animationen.
+
         await page.wait_for_timeout(300)
 
         if (
@@ -166,6 +177,7 @@ async def _close_message_center(
         print(
             "✅ FASITs meddelelsescenter er lukket."
         )
+
         return True
 
     except Exception as error:
@@ -175,6 +187,7 @@ async def _close_message_center(
                 "FEJL_meddelelsescenter_kunne_ikke_lukkes",
                 always=True,
             )
+
         except Exception as screenshot_error:
             print(
                 "⚠️ Screenshot af meddelelsescenteret "
@@ -208,10 +221,8 @@ async def launch_fasit(
     Args:
         page:
             Den aktive Playwright-side.
-
         session:
             BrowserSession med context og screenshot-funktion.
-
         credential_name:
             Navnet på credentialen til fælleskommunalt login.
 
@@ -223,9 +234,11 @@ async def launch_fasit(
     print("🌐 Går til FASIT...")
 
     try:
+
         # --------------------------------------------------
         # STEP 1: Gå til FASITs login/startside
         # --------------------------------------------------
+
         await page.goto(
             FASIT_URL,
             wait_until="domcontentloaded",
@@ -237,13 +250,38 @@ async def launch_fasit(
         )
 
         # --------------------------------------------------
-        # STEP 2: Gennemfør login, hvis loginvalget vises
+        # STEP 2: Afvent og identificér loginstatus
         # --------------------------------------------------
+
         auth_dropdown = page.locator(
             S.AUTH_DROPDOWN
         )
 
-        if await auth_dropdown.count() > 0:
+        app_header = page.locator(
+            S.APP_HEADER
+        )
+
+        print(
+            "⏳ Afventer kommunevalg eller FASIT-startside..."
+        )
+
+        # Vent på en synlig login-dropdown eller app-header.
+        # Dermed er loginflowet ikke afhængigt af den
+        # forsinkelse, som debug-screenshots kan introducere.
+
+        await auth_dropdown.filter(
+            visible=True
+        ).or_(
+            app_header.filter(
+                visible=True
+            )
+        ).first.wait_for(
+            state="visible",
+            timeout=LOGIN_STATE_TIMEOUT,
+        )
+
+        if await auth_dropdown.is_visible():
+
             print(
                 "🔐 Ikke logget ind – starter login"
             )
@@ -266,13 +304,15 @@ async def launch_fasit(
             # ----------------------------------------------
             # STEP 3: Fælleskommunalt login
             # ----------------------------------------------
+
             await login_via_faelles_kommunal_idp(
                 page=page,
                 session=session,
                 credential_name=credential_name,
             )
 
-        else:
+        elif await app_header.is_visible():
+
             print("✅ Allerede logget ind")
 
             await session.screenshot(
@@ -280,9 +320,16 @@ async def launch_fasit(
                 "STEP_2_allerede_logget_ind",
             )
 
+        else:
+
+            raise RuntimeError(
+                "FASITs loginstatus kunne ikke fastslås."
+            )
+
         # --------------------------------------------------
         # STEP 4: Vent på FASITs rigtige startside
         # --------------------------------------------------
+
         await page.wait_for_url(
             FASIT_STARTSIDE_URL_PATTERN,
             timeout=60_000,
@@ -295,11 +342,13 @@ async def launch_fasit(
         # networkidle kan være nyttig i FASIT, men må ikke
         # få launch til at fejle permanent, hvis siden har
         # løbende baggrundskald.
+
         try:
             await page.wait_for_load_state(
                 "networkidle",
                 timeout=20_000,
             )
+
         except Exception:
             print(
                 "ℹ️ FASIT nåede ikke networkidle, "
@@ -317,11 +366,13 @@ async def launch_fasit(
 
         # Giv React/MUI kort tid til at vise eventuelle
         # meddelelser efter resten af appen er klar.
+
         await page.wait_for_timeout(500)
 
         # --------------------------------------------------
         # STEP 5: Luk FASITs meddelelsescenter
         # --------------------------------------------------
+
         message_center_was_closed = (
             await _close_message_center(
                 page=page,
@@ -339,6 +390,7 @@ async def launch_fasit(
         # --------------------------------------------------
         # STEP 6: Endelig validering
         # --------------------------------------------------
+
         await page.locator(
             S.APP_HEADER
         ).wait_for(
@@ -372,6 +424,7 @@ async def launch_fasit(
                 "FEJL_launch_fasit",
                 always=True,
             )
+
         except Exception as screenshot_error:
             print(
                 "⚠️ Fejlscreenshot fra launch kunne ikke gemmes: "
